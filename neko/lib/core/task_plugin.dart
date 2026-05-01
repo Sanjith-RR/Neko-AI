@@ -33,13 +33,43 @@ class TaskPlugin extends NekoPlugin {
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
+    switch (action.toUpperCase()) {
+      case 'CREATE_TASK':
+      case 'ADD':
+      case 'TASK_ADD':
+        final title = data['title'] ?? data['task'] ?? data['query'];
+        if (title != null) {
+          await _service.insertTask(NekoTask(title: title));
+          return true;
+        }
+        break;
+      case 'UPDATE_TASK':
+        final task = data['task'] as NekoTask?;
+        if (task != null) {
+          await _service.updateTask(task);
+          return true;
+        }
+        break;
+      case 'DELETE_TASK':
+        final id = data['id'] as int?;
+        if (id != null) {
+          await _service.deleteTask(id);
+          return true;
+        }
+        break;
+      case 'READ':
+      case 'SUMMARY':
+      case 'READ_TASKS':
+        await readTasksAloud();
+        return true;
+    }
     return null;
   }
 
   Future<void> readTasksAloud() async {
     final tasks = await _service.getTasks();
     if (tasks.isEmpty) {
-      _voice.speak("You have no tasks right now, boss!");
+      _voice.speak("You have no tasks right now, boss.");
       return;
     }
     String summary = "You have ${tasks.length} tasks. ";
@@ -104,7 +134,7 @@ class _TaskOverlayContentState extends State<_TaskOverlayContent> {
             IconButton.filled(
               onPressed: () async {
                 if (_controller.text.isNotEmpty) {
-                  await widget.plugin._service.insertTask(NekoTask(title: _controller.text));
+                  await widget.plugin.handleIntent('CREATE_TASK', {'title': _controller.text});
                   _controller.clear();
                   _load();
                 }
@@ -141,7 +171,7 @@ class _TaskOverlayContentState extends State<_TaskOverlayContent> {
                         isCompleted: val ?? false,
                         dueDate: task.dueDate,
                       );
-                      await widget.plugin._service.updateTask(updated);
+                      await widget.plugin.handleIntent('UPDATE_TASK', {'task': updated});
                       _load();
                     },
                   ),
@@ -155,7 +185,7 @@ class _TaskOverlayContentState extends State<_TaskOverlayContent> {
                   trailing: IconButton(
                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                     onPressed: () async {
-                      await widget.plugin._service.deleteTask(task.id!);
+                      await widget.plugin.handleIntent('DELETE_TASK', {'id': task.id});
                       _load();
                     },
                   ),
@@ -165,7 +195,7 @@ class _TaskOverlayContentState extends State<_TaskOverlayContent> {
           ),
         const SizedBox(height: 10),
         ElevatedButton.icon(
-          onPressed: () => widget.plugin.readTasksAloud(),
+          onPressed: () => widget.plugin.handleIntent('READ_TASKS', {}),
           icon: const Icon(Icons.volume_up),
           label: const Text("Read Summary"),
           style: ElevatedButton.styleFrom(

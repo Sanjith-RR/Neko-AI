@@ -11,6 +11,7 @@ import 'core/notification_plugin.dart';
 import 'core/task_plugin.dart';
 import 'core/web_plugin.dart';
 import 'orchestrator.dart';
+import 'cloud_llm_service.dart';
 import 'task_service.dart';
 import 'voice_discovery.dart';
 import 'voice_service.dart';
@@ -18,23 +19,28 @@ import 'voice_service.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await dotenv.load(fileName: ".env");
+
+  final systemPrompt = await rootBundle.loadString('assets/system_prompt.txt');
+  final llmService = CloudLlmService(systemPrompt: systemPrompt);
+  final orchestrator = NekoOrchestrator(llm: llmService);
+
   final manager = PluginManager();
   manager.registerPlugin(AlarmPlugin());
   manager.registerPlugin(CalendarPlugin());
   manager.registerPlugin(FlashlightPlugin());
   manager.registerPlugin(WebPlugin());
-  
+
   final notificationPlugin = NotificationPlugin();
   notificationPlugin.initMonitoring();
   manager.registerPlugin(notificationPlugin);
-  
   manager.registerPlugin(TaskPlugin());
-  
-  runApp(const NekoApp());
+
+  runApp(NekoApp(orchestrator: orchestrator));
 }
 
 class NekoApp extends StatelessWidget {
-  const NekoApp({super.key});
+  final NekoOrchestrator orchestrator;
+  const NekoApp({super.key, required this.orchestrator});
 
   @override
   Widget build(BuildContext context) {
@@ -46,10 +52,11 @@ class NekoApp extends StatelessWidget {
         useMaterial3: true,
       ),
       darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.pinkAccent, brightness: Brightness.dark),
+        colorScheme: ColorScheme.fromSeed(
+            seedColor: Colors.pinkAccent, brightness: Brightness.dark),
         useMaterial3: true,
       ),
-      home: const NekoHomeScreen(),
+      home: NekoHomeScreen(orchestrator: orchestrator),
     );
   }
 }
@@ -57,11 +64,14 @@ class NekoApp extends StatelessWidget {
 class ChatMessage {
   final String text;
   final bool isUser;
-  ChatMessage(this.text, this.isUser);
+  final String? rawJson;
+  bool showJson;
+  ChatMessage(this.text, this.isUser, {this.rawJson, this.showJson = false});
 }
 
 class NekoHomeScreen extends StatefulWidget {
-  const NekoHomeScreen({super.key});
+  final NekoOrchestrator orchestrator;
+  const NekoHomeScreen({super.key, required this.orchestrator});
 
   @override
   State<NekoHomeScreen> createState() => _NekoHomeScreenState();
@@ -69,13 +79,11 @@ class NekoHomeScreen extends StatefulWidget {
 
 class _NekoHomeScreenState extends State<NekoHomeScreen> {
   static const platform = MethodChannel('com.example.neko/assistant');
-  final NekoTaskService _taskService = NekoTaskService();
-  final NekoOrchestrator _orchestrator = NekoOrchestrator();
   final NekoVoiceService _voiceService = NekoVoiceService();
   final TextEditingController _textController = TextEditingController();
   final List<ChatMessage> _messages = [];
   bool _isTyping = false;
-  
+
   @override
   void initState() {
     super.initState();
@@ -83,7 +91,7 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
     _textController.addListener(() {
       if (mounted) setState(() => _isTyping = _textController.text.isNotEmpty);
     });
-    const greeting = "Online and operational, boss. I trust you haven't managed to break anything since we last spoke?";
+    const greeting = "Wassup boss?";
     _messages.add(ChatMessage(greeting, false));
     _voiceService.speak(greeting);
   }
@@ -99,10 +107,29 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
   void _handleSubmitted(String text) async {
     if (text.isEmpty) return;
     _textController.clear();
-    setState(() { _messages.add(ChatMessage(text, true)); });
-    final response = await _orchestrator.processInput(text, context);
-    setState(() { _messages.add(ChatMessage(response, false)); });
-    await _voiceService.speak(response);
+    setState(() {
+      _messages.add(ChatMessage(text, true));
+    });
+
+    final response = await widget.orchestrator.processInput(text, context);
+
+    setState(() {
+      _messages.add(ChatMessage(
+        response.text,
+        false,
+        rawJson: response.rawJson,
+      ));
+    });
+    await _voiceService.speak(response.text);
+  }
+
+  void _clearChat() {
+    widget.orchestrator.clearConversation();
+    setState(() {
+      _messages.clear();
+      const greeting = "Conversation reset. Context cleared. What now, boss?";
+      _messages.add(ChatMessage(greeting, false));
+    });
   }
 
   void _showNekoVoiceOverlay() {
@@ -110,7 +137,8 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => NekoAssistantOverlay(onResult: (text) => _handleSubmitted(text)),
+      builder: (context) =>
+          NekoAssistantOverlay(onResult: (text) => _handleSubmitted(text)),
     );
   }
 
@@ -119,10 +147,16 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: const Text('Neko Companion', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Neko Companion',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_sweep),
+            onPressed: _clearChat,
+            tooltip: 'Clear Chat Context',
+          ),
           IconButton(
             icon: const Icon(Icons.flashlight_on),
             onPressed: () => PluginManager().openUI("flashlight", context),
@@ -146,7 +180,8 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
             children: [
               Expanded(
                 child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
                   itemCount: _messages.length,
                   itemBuilder: (context, index) {
                     final msg = _messages[index];
@@ -168,37 +203,119 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
-        crossAxisAlignment: isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        crossAxisAlignment:
+            isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-            decoration: BoxDecoration(
-              color: isUser 
-                ? Colors.pinkAccent.withOpacity(0.9) 
-                : Theme.of(context).cardColor.withOpacity(0.8),
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(20),
-                topRight: const Radius.circular(20),
-                bottomLeft: Radius.circular(isUser ? 20 : 0),
-                bottomRight: Radius.circular(isUser ? 0 : 20),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
+          Stack(
+            children: [
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                constraints: BoxConstraints(
+                    maxWidth: MediaQuery.of(context).size.width * 0.75),
+                decoration: BoxDecoration(
+                  color: isUser
+                      ? Colors.pinkAccent.withOpacity(0.9)
+                      : Theme.of(context).cardColor.withOpacity(0.8),
+                  borderRadius: BorderRadius.only(
+                    topLeft: const Radius.circular(20),
+                    topRight: const Radius.circular(20),
+                    bottomLeft: Radius.circular(isUser ? 20 : 0),
+                    bottomRight: Radius.circular(isUser ? 0 : 20),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.05),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Text(
-              msg.text,
-              style: TextStyle(
-                color: isUser ? Colors.white : Theme.of(context).textTheme.bodyLarge?.color,
-                fontSize: 15,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      msg.text,
+                      style: TextStyle(
+                        color: isUser
+                            ? Colors.white
+                            : Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 15,
+                      ),
+                    ),
+                    if (msg.rawJson != null && msg.showJson) ...[
+                      const Divider(height: 20),
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.05),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          msg.rawJson!,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
+              if (!isUser)
+                Positioned(
+                  right: 4,
+                  top: 8,
+                  child: Row(
+                    children: [
+                      if (msg.rawJson != null)
+                        GestureDetector(
+                          onTap: () =>
+                              setState(() => msg.showJson = !msg.showJson),
+                          child: Container(
+                            padding: const EdgeInsets.all(4),
+                            margin: const EdgeInsets.only(right: 8),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).cardColor,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                  color: Colors.blueAccent.withOpacity(0.3)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.2),
+                                  blurRadius: 1,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              msg.showJson
+                                  ? Icons.keyboard_arrow_up
+                                  : Icons.keyboard_arrow_down,
+                              size: 16,
+                              color: Colors.blueAccent,
+                            ),
+                          ),
+                        ),
+                      GestureDetector(
+                        onTap: () => _voiceService.stop(),
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: Colors.pinkAccent.withOpacity(0.2),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.stop,
+                              size: 14, color: Colors.pinkAccent),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -233,7 +350,9 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
           ),
           const SizedBox(width: 12),
           GestureDetector(
-            onTap: _isTyping ? () => _handleSubmitted(_textController.text) : _showNekoVoiceOverlay,
+            onTap: _isTyping
+                ? () => _handleSubmitted(_textController.text)
+                : _showNekoVoiceOverlay,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               padding: const EdgeInsets.all(12),
@@ -274,9 +393,17 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      CircleAvatar(radius: 35, backgroundColor: Colors.white, child: Icon(Icons.face, size: 40, color: Colors.pinkAccent)),
+                      CircleAvatar(
+                          radius: 35,
+                          backgroundColor: Colors.white,
+                          child: Icon(Icons.face,
+                              size: 40, color: Colors.pinkAccent)),
                       SizedBox(height: 10),
-                      Text('System Hub', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+                      Text('System Hub',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold)),
                     ],
                   ),
                 ),
@@ -287,7 +414,9 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
                   children: PluginManager().allPlugins.map((plugin) {
                     return ListTile(
                       leading: Icon(plugin.icon, color: plugin.color),
-                      title: Text(plugin.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+                      title: Text(plugin.title,
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w500)),
                       onTap: () {
                         Navigator.pop(context);
                         plugin.triggerUI(context);
@@ -300,7 +429,10 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
               ListTile(
                 leading: const Icon(Icons.record_voice_over),
                 title: const Text('Voice Discovery'),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const VoiceDiscoveryPage())),
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (context) => const VoiceDiscoveryPage())),
               ),
               const SizedBox(height: 20),
             ],
@@ -345,13 +477,21 @@ class _NekoAssistantOverlayState extends State<NekoAssistantOverlay> {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(color: Theme.of(context).cardColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(32))),
+      decoration: BoxDecoration(
+          color: Theme.of(context).cardColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(32))),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircleAvatar(radius: 30, backgroundColor: Colors.pinkAccent, child: Icon(Icons.face, color: Colors.white)),
+          const CircleAvatar(
+              radius: 30,
+              backgroundColor: Colors.pinkAccent,
+              child: Icon(Icons.face, color: Colors.white)),
           const SizedBox(height: 20),
-          Text(_status, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text(_status,
+              textAlign: TextAlign.center,
+              style:
+                  const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 20),
           const LinearProgressIndicator(color: Colors.pinkAccent),
         ],

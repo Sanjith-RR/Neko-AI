@@ -23,9 +23,19 @@ class FlashlightPlugin extends NekoPlugin {
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
+    bool targetStatus = false;
+    
     if (action == "TOGGLE") {
-      return await _platform.invokeMethod('toggleFlashlight', data);
+      targetStatus = data["status"] ?? !_isOn;
+    } else if (action.toUpperCase() == "ON") {
+      targetStatus = true;
+    } else if (action.toUpperCase() == "OFF") {
+      targetStatus = false;
+    } else {
+      return null;
     }
-    return null;
+
+    _isOn = targetStatus;
+    return await _platform.invokeMethod('toggleFlashlight', {"status": _isOn});
   }
 }

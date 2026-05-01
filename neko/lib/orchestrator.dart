@@ -5,56 +5,147 @@ import 'cloud_llm_service.dart';
 import 'connectivity_service.dart';
 
 class NekoOrchestrator {
-  final CloudLlmService _llm = CloudLlmService();
+  final CloudLlmService _llm;
   final PluginManager _pluginManager = PluginManager();
   final ConnectivityService _connectivity = ConnectivityService();
+  final Map<String, dynamic> _executionState = {};
 
-  Future<String> processInput(String input, BuildContext context, {bool isRetry = false}) async {
-    // Check internet first
+  NekoOrchestrator({required CloudLlmService llm}) : _llm = llm;
+
+  void clearConversation() {
+    _llm.clearHistory();
+    _executionState.clear();
+  }
+  
+  int get conversationLength => _llm.messageCount;
+
+  Future<LlmResponse> processInput(String input, BuildContext context, {bool isRetry = false}) async {
+    if (_llm.messageCount >= 40) {
+      return LlmResponse(text: "Boss, our context is bloated. Clear the chat so I can think clearly.");
+    }
+
     if (!await _connectivity.hasInternet()) {
       if (!isRetry) {
-        // First time failing, try to fix it
         await _connectivity.attemptRestoreConnectivity();
-        // Give the user a hint and wait a bit
-        return "Boss, I don't have internet! 📶 I've tried to turn on WiFi and opened your data settings. Please check them, and then try asking me again, desu!";
+        return LlmResponse(text: "No internet. Attempting reconnection...");
       } else {
-        return "Still no internet, boss... I can't reach the cloud without a connection! 😿";
+        return LlmResponse(text: "Still offline. I'm anchored to this device without a signal.");
       }
     }
 
-    // Get full response from Cloud LLM including structured data
     try {
       final llmRes = await _llm.getFullResponse(input);
 
-      if (llmRes.intent != null) {
-        _handleStructuredIntent(llmRes, context);
+      if (llmRes.actions.isNotEmpty) {
+        _executeActionQueue(llmRes.actions, context);
       }
 
-      return llmRes.text;
+      return llmRes;
     } catch (e) {
-      return "Something went wrong with the cloud, boss! 🚨 $e";
+      return LlmResponse(text: "System error: $e");
     }
   }
 
-  void _handleStructuredIntent(LlmResponse res, BuildContext context) {
-    switch (res.intent) {
-      case 'TASK':
-        if (res.action == 'open') {
-          _pluginManager.openUI('tasks', context, initialData: res.params);
-        } else if (res.action == 'summary') {
-           _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'read', data: {}));
-        }
-        break;
-      case 'CALENDAR':
-        if (res.action == 'open') {
-          _pluginManager.openUI('calendar', context, initialData: res.params);
-        } else if (res.action == 'summary') {
-          _pluginManager.dispatch(SystemIntent(pluginId: 'calendar', action: 'read', data: {}));
-        }
-        break;
-      case 'FLASHLIGHT':
-        _pluginManager.dispatch(SystemIntent(pluginId: 'flashlight', action: 'toggle', data: {}));
-        break;
+  Future<void> _executeActionQueue(List<LlmAction> actions, BuildContext context) async {
+    for (final action in actions) {
+      if (_shouldSkipAction(action)) continue;
+      final result = await _executeSingleAction(action, context);
+      if (action.resultKey != null) _executionState[action.resultKey!] = result;
     }
+  }
+
+  bool _shouldSkipAction(LlmAction action) {
+    if (action.condition == null) return false;
+    final conditionIf = action.condition!['if'] as String?;
+    if (conditionIf == null) return false;
+    try {
+      final parts = conditionIf.split(' ');
+      if (parts.length == 3) {
+        final key = parts[0];
+        final op = parts[1];
+        final valStr = parts[2];
+        final stateVal = _executionState[key];
+        dynamic targetVal;
+        if (valStr == 'true') targetVal = true;
+        else if (valStr == 'false') targetVal = false;
+        else targetVal = valStr;
+        if (op == '==') return stateVal != targetVal;
+        if (op == '!=') return stateVal == targetVal;
+      }
+    } catch (e) { debugPrint("Condition error: $e"); }
+    return false;
+  }
+
+  Future<dynamic> _executeSingleAction(LlmAction action, BuildContext context) async {
+    final tool = action.tool.toLowerCase();
+    final p = action.params;
+    debugPrint("NEKO EXEC -> $tool with $p");
+
+    // Unified flexible routing
+    if (tool.contains('flashlight')) {
+      final state = p['action']?.toString().toLowerCase() ?? (tool.contains('on') ? 'on' : 'off');
+      return _pluginManager.dispatch(SystemIntent(pluginId: 'flashlight', action: state, data: {}));
+    }
+    
+    if (tool.contains('wait') || tool == 'delay') {
+      final sec = p['seconds'] ?? p['duration'] ?? p['time'] ?? 1.0;
+      await Future.delayed(Duration(milliseconds: (sec.toDouble() * 1000).toInt()));
+      return true;
+    }
+
+    if (tool.contains('alarm')) {
+      return _pluginManager.dispatch(SystemIntent(pluginId: 'alarm', action: 'SET_ALARM', data: {
+        'time': p['time'],
+        'label': p['label'] ?? p['task'] ?? p['title'] ?? "Neko Reminder",
+      }));
+    }
+
+    if (tool.contains('calendar')) {
+      if (tool.contains('read')) {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'calendar', action: 'READ', data: {}));
+      }
+      if (tool == 'open_native_calendar' || tool.contains('open_native')) {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'calendar', action: 'OPEN_NATIVE', data: {}));
+      }
+      return _pluginManager.openUI('calendar', context, initialData: p);
+    }
+
+    if (tool.contains('task')) {
+      if (tool.contains('read') || tool.contains('summary')) {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'READ', data: {}));
+      }
+      if (tool.contains('add') || p['action'] == 'add' || p['task'] != null) {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'CREATE_TASK', data: {
+          'title': p['task'] ?? p['title'] ?? p['query']
+        }));
+      }
+      return _pluginManager.openUI('tasks', context, initialData: p);
+    }
+
+    if (tool.contains('notification')) {
+      return _pluginManager.dispatch(SystemIntent(pluginId: 'notifications', action: 'NOTIFY', data: p));
+    }
+
+    if (tool.contains('youtube')) {
+      return _pluginManager.dispatch(SystemIntent(pluginId: 'web', action: 'OPEN_YOUTUBE', data: {
+        'query': p['query'] ?? p['search_query']
+      }));
+    }
+
+    if (tool.contains('web') || tool.contains('browser') || tool == 'google' || tool == 'search' || tool == 'wiki') {
+      final query = p['query'] ?? p['search_query'] ?? p['url'];
+      if (tool.contains('browse') || tool.contains('open') || tool == 'google') {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'web', action: 'OPEN_URL', data: {
+          'url': query.startsWith('http') ? query : "https://www.google.com/search?q=$query"
+        }));
+      }
+      // For research/wiki, we might need a dedicated tool or just browse for now
+      return _pluginManager.dispatch(SystemIntent(pluginId: 'web', action: 'OPEN_URL', data: {
+        'url': "https://www.google.com/search?q=$query"
+      }));
+    }
+
+    debugPrint("CRITICAL: Unhandled tool sequence -> $tool");
+    return null;
   }
 }

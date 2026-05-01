@@ -65,7 +65,13 @@ class NotificationPlugin extends NekoPlugin {
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
-    // Intent handling for LLM in future
+    if (action.toUpperCase() == "NOTIFY") {
+      if (data.containsKey('enable')) {
+        isReadingAloud = data['enable'] == true;
+        _voice.speak("Notification monitoring ${isReadingAloud ? 'enabled' : 'disabled'}, boss.");
+        return true;
+      }
+    }
     return null;
   }
 }

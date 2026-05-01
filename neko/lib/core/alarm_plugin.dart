@@ -24,14 +24,22 @@ class AlarmPlugin extends NekoPlugin {
       builder: (context) => NekoControlOverlay(
         title: "Set Alarm",
         accentColor: color,
-        child: _AlarmOverlayContent(),
+        child: _AlarmOverlayContent(plugin: this),
       ),
     );
   }
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
-    if (action == "SET") {
+    if (action.toUpperCase() == "SET" || action.toUpperCase() == "SET_ALARM") {
+      final timeStr = data['time'] as String?;
+      if (timeStr != null) {
+        final parts = timeStr.split(':');
+        if (parts.length == 2) {
+          data['hour'] = int.tryParse(parts[0]);
+          data['minute'] = int.tryParse(parts[1]);
+        }
+      }
       return await _platform.invokeMethod('setAlarm', data);
     }
     return null;
@@ -39,6 +47,8 @@ class AlarmPlugin extends NekoPlugin {
 }
 
 class _AlarmOverlayContent extends StatefulWidget {
+  final AlarmPlugin plugin;
+  const _AlarmOverlayContent({required this.plugin});
   @override
   State<_AlarmOverlayContent> createState() => _AlarmOverlayContentState();
 }
@@ -73,10 +83,11 @@ class _AlarmOverlayContentState extends State<_AlarmOverlayContent> {
           height: 60,
           child: ElevatedButton(
             onPressed: () {
-              AlarmPlugin().handleIntent("SET", {
-                "hour": _selectedTime.hour,
-                "minute": _selectedTime.minute,
-                "message": "Neko Alarm"
+              final hour = _selectedTime.hour.toString().padLeft(2, '0');
+              final minute = _selectedTime.minute.toString().padLeft(2, '0');
+              widget.plugin.handleIntent("SET_ALARM", {
+                "time": "$hour:$minute",
+                "label": "Neko Alarm"
               });
               Navigator.pop(context);
             },

@@ -97,8 +97,13 @@ class NekoVoiceService {
     }
   }
 
+  Future<void> stop() async {
+    await _flutterTts.stop();
+    await _audioPlayer.stop();
+  }
+
   void dispose() {
-    _flutterTts.stop();
+    stop();
     _audioPlayer.dispose();
     _sherpaTts?.free();
   }

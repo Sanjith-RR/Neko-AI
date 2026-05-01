@@ -3,6 +3,9 @@ import 'package:device_calendar/device_calendar.dart';
 import 'package:timezone/data/latest.dart' as tz_data;
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/timezone.dart' as tz;
+import 'package:intl/intl.dart';
+import 'package:table_calendar/table_calendar.dart';
+import 'package:android_intent_plus/android_intent.dart';
 import 'plugin_base.dart';
 import 'control_overlay.dart';
 import '../voice_service.dart';
@@ -20,10 +23,6 @@ class CalendarPlugin extends NekoPlugin {
   final DeviceCalendarPlugin _calendarPlugin = DeviceCalendarPlugin();
   final NekoVoiceService _voice = NekoVoiceService();
   
-  // Cache
-  List<Event>? _cachedEvents;
-  DateTime? _lastFetch;
-
   bool _isTimezoneInitialized = false;
 
   Future<void> _ensureTimezone() async {
@@ -54,13 +53,66 @@ class CalendarPlugin extends NekoPlugin {
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
+    switch (action.toUpperCase()) {
+      case 'SET_CALENDAR':
+      case 'ADD':
+        return await _addEvent(data);
+      case 'READ':
+      case 'SUMMARY':
+      case 'READ_CALENDAR':
+        await readEvents();
+        return true;
+      case 'OPEN_NATIVE':
+        await openNativeCalendar();
+        return true;
+    }
     return null;
   }
 
+  Future<void> openNativeCalendar() async {
+    final intent = AndroidIntent(
+      action: 'android.intent.action.VIEW',
+      data: 'content://com.android.calendar/time/',
+    );
+    await intent.launch();
+  }
+
+  Future<bool> _addEvent(Map<String, dynamic> data) async {
+    await _ensureTimezone();
+    final calendars = await _calendarPlugin.retrieveCalendars();
+    if (calendars.isSuccess && calendars.data!.isNotEmpty) {
+      final primary = calendars.data!.firstWhere((c) => c.isDefault == true, orElse: () => calendars.data!.first);
+      
+      final title = data['title'] ?? "Neko Event";
+      final dateStr = data['date'];
+      
+      DateTime start = DateTime.now().add(const Duration(days: 1));
+      if (dateStr != null) {
+        try {
+          if (dateStr.toLowerCase() == 'tomorrow') {
+            start = DateTime.now().add(const Duration(days: 1));
+          } else {
+            start = DateTime.parse(dateStr);
+          }
+        } catch (e) {
+          debugPrint("CalendarPlugin: Date parse error: $e");
+        }
+      }
+      
+      final eventStart = tz.TZDateTime.from(DateTime(start.year, start.month, start.day, 9, 0), tz.local);
+      final eventEnd = eventStart.add(const Duration(hours: 1));
+
+      final event = Event(primary.id, title: title, start: eventStart, end: eventEnd);
+      final result = await _calendarPlugin.createOrUpdateEvent(event);
+      return result?.isSuccess ?? false;
+    }
+    return false;
+  }
+
   Future<void> readEvents() async {
-    final events = await getQuickEvents();
+    final events = await getQuickEvents(days: 1);
     if (events.isEmpty) {
-      _voice.speak("Your schedule is clear for today, boss! Desu!");
+      _voice.speak("Your schedule is clear for today, boss.");
       return;
     }
 
@@ -80,28 +132,38 @@ class CalendarPlugin extends NekoPlugin {
     }
 
     final now = DateTime.now();
-    final end = now.add(Duration(days: days));
+    final startOfDay = DateTime(now.year, now.month, now.day);
+    final endOfDay = startOfDay.add(Duration(days: days));
     
-    // Try to find the primary/default calendar first for speed
     final calendars = await _calendarPlugin.retrieveCalendars();
     if (calendars.isSuccess && calendars.data != null && calendars.data!.isNotEmpty) {
-      // Find the first default calendar, or the first writable one, or just the first one.
-      final primary = calendars.data!.firstWhere(
-        (c) => c.isDefault == true, 
-        orElse: () => calendars.data!.firstWhere(
-          (c) => c.isReadOnly == false, 
-          orElse: () => calendars.data!.first
-        )
-      );
-      
-      final events = await _calendarPlugin.retrieveEvents(primary.id, RetrieveEventsParams(startDate: now, endDate: end));
+      final primary = calendars.data!.firstWhere((c) => c.isDefault == true, orElse: () => calendars.data!.first);
+      final events = await _calendarPlugin.retrieveEvents(primary.id, RetrieveEventsParams(startDate: startOfDay, endDate: endOfDay));
       if (events.isSuccess) {
-        _cachedEvents = events.data;
-        _lastFetch = DateTime.now();
         return events.data ?? [];
       }
     }
     return [];
+  }
+
+  Future<Map<DateTime, List<Event>>> getRangeEvents(DateTime start, DateTime end) async {
+    await _ensureTimezone();
+    final calendars = await _calendarPlugin.retrieveCalendars();
+    if (calendars.isSuccess && calendars.data != null && calendars.data!.isNotEmpty) {
+      final primary = calendars.data!.firstWhere((c) => c.isDefault == true, orElse: () => calendars.data!.first);
+      final events = await _calendarPlugin.retrieveEvents(primary.id, RetrieveEventsParams(startDate: start, endDate: end));
+      
+      if (events.isSuccess && events.data != null) {
+        final Map<DateTime, List<Event>> eventMap = {};
+        for (var event in events.data!) {
+          if (event.start == null) continue;
+          final date = DateTime(event.start!.year, event.start!.month, event.start!.day);
+          eventMap[date] = (eventMap[date] ?? [])..add(event);
+        }
+        return eventMap;
+      }
+    }
+    return {};
   }
 }
 
@@ -115,28 +177,25 @@ class _CalendarOverlayContent extends StatefulWidget {
 }
 
 class _CalendarOverlayContentState extends State<_CalendarOverlayContent> {
-  List<Event> _events = [];
+  CalendarFormat _calendarFormat = CalendarFormat.month;
+  DateTime _focusedDay = DateTime.now();
+  DateTime? _selectedDay;
+  Map<DateTime, List<Event>> _events = {};
   bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
+    _selectedDay = _focusedDay;
     _loadEvents();
   }
 
   Future<void> _loadEvents() async {
-    // Use cache if it's fresh (less than 5 mins old)
-    if (widget.plugin._cachedEvents != null && 
-        widget.plugin._lastFetch != null && 
-        DateTime.now().difference(widget.plugin._lastFetch!).inMinutes < 5) {
-      setState(() {
-        _events = widget.plugin._cachedEvents!;
-        _isLoading = false;
-      });
-      return;
-    }
-
-    final events = await widget.plugin.getQuickEvents(days: 7);
+    setState(() => _isLoading = true);
+    final start = DateTime(_focusedDay.year, _focusedDay.month - 1, 1);
+    final end = DateTime(_focusedDay.year, _focusedDay.month + 1, 31);
+    
+    final events = await widget.plugin.getRangeEvents(start, end);
     if (mounted) {
       setState(() {
         _events = events;
@@ -145,51 +204,105 @@ class _CalendarOverlayContentState extends State<_CalendarOverlayContent> {
     }
   }
 
+  List<Event> _getEventsForDay(DateTime day) {
+    final date = DateTime(day.year, day.month, day.day);
+    return _events[date] ?? [];
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
+        TableCalendar(
+          firstDay: DateTime.now().subtract(const Duration(days: 365)),
+          lastDay: DateTime.now().add(const Duration(days: 365)),
+          focusedDay: _focusedDay,
+          calendarFormat: _calendarFormat,
+          selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+          onDaySelected: (selectedDay, focusedDay) {
+            setState(() {
+              _selectedDay = selectedDay;
+              _focusedDay = focusedDay;
+            });
+          },
+          onFormatChanged: (format) {
+            setState(() => _calendarFormat = format);
+          },
+          onPageChanged: (focusedDay) {
+            _focusedDay = focusedDay;
+            _loadEvents();
+          },
+          eventLoader: _getEventsForDay,
+          calendarStyle: CalendarStyle(
+            todayDecoration: BoxDecoration(color: Colors.deepPurpleAccent.withOpacity(0.5), shape: BoxShape.circle),
+            selectedDecoration: const BoxDecoration(color: Colors.deepPurpleAccent, shape: BoxShape.circle),
+            markerDecoration: const BoxDecoration(color: Colors.pinkAccent, shape: BoxShape.circle),
+          ),
+          headerStyle: const HeaderStyle(formatButtonVisible: false, titleCentered: true),
+        ),
+        const Divider(),
         if (_isLoading)
           const Padding(
-            padding: EdgeInsets.all(40.0),
+            padding: EdgeInsets.all(20.0),
             child: CircularProgressIndicator(color: Colors.deepPurpleAccent),
-          )
-        else if (_events.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(40.0),
-            child: Text("No upcoming events found."),
           )
         else
           SizedBox(
-            height: 350,
-            child: ListView.builder(
-              itemCount: _events.length,
-              itemBuilder: (context, i) {
-                final e = _events[i];
-                return ListTile(
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(color: Colors.deepPurpleAccent.withOpacity(0.1), shape: BoxShape.circle),
-                    child: const Icon(Icons.event, color: Colors.deepPurpleAccent, size: 20),
+            height: 250, // Fixed height to avoid unbounded height constraints
+            child: _buildEventList(),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+          child: Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => widget.plugin.handleIntent('READ_CALENDAR', {}),
+                  icon: const Icon(Icons.volume_up),
+                  label: const Text("Read Summary"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.deepPurpleAccent.withOpacity(0.1),
+                    foregroundColor: Colors.deepPurpleAccent,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
                   ),
-                  title: Text(e.title ?? "Untitled", style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text("${e.start?.day}/${e.start?.month} - ${e.start?.hour}:${e.start?.minute.toString().padLeft(2, '0')}"),
-                );
-              },
-            ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => widget.plugin.openNativeCalendar(),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text("Open App"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.deepPurpleAccent,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                  ),
+                ),
+              ),
+            ],
           ),
-        const SizedBox(height: 10),
-        ElevatedButton.icon(
-          onPressed: () => widget.plugin.readEvents(),
-          icon: const Icon(Icons.volume_up),
-          label: const Text("Summary for Today"),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.deepPurpleAccent, 
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-          ),
-        )
+        ),
       ],
+    );
+  }
+
+  Widget _buildEventList() {
+    final dailyEvents = _getEventsForDay(_selectedDay!);
+    if (dailyEvents.isEmpty) {
+      return const Center(child: Text("No events for this day."));
+    }
+
+    return ListView.builder(
+      itemCount: dailyEvents.length,
+      itemBuilder: (context, i) {
+        final e = dailyEvents[i];
+        return ListTile(
+          leading: const Icon(Icons.event, color: Colors.deepPurpleAccent),
+          title: Text(e.title ?? "Untitled", style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text(e.start != null ? DateFormat('HH:mm').format(e.start!) : "All day"),
+        );
+      },
     );
   }
 }
