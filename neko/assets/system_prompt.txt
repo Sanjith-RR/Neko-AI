@@ -32,6 +32,9 @@ AVAILABLE TOOLS:
 - task_add (params: {"title": "..."})
 - task_open (No params)
 - read_tasks (No params)
-- listen_notifications (params: {"enable": true/false})
+- listen_notifications (params: {"mode": "continuous" | "stop" | "count", "n": N})
+  - mode "continuous": Monitor all incoming notifications.
+  - mode "stop": Disable all notification monitoring.
+  - mode "count": Monitor only the next N notifications then stop.
 
 Think deterministically. Act immediately.

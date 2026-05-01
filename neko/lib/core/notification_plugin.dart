@@ -65,12 +65,28 @@ class NotificationPlugin extends NekoPlugin {
 
   @override
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
-    if (action.toUpperCase() == "NOTIFY") {
-      if (data.containsKey('enable')) {
+    if (action.toUpperCase() == "NOTIFY" || action.toUpperCase() == "LISTEN_NOTIFICATIONS") {
+      final mode = data['mode']?.toString().toLowerCase();
+      final n = data['n'] ?? data['count'];
+
+      if (mode == "continuous") {
+        isReadingAloud = true;
+        remainingToRead = 0;
+        _voice.speak("Continuous notification monitoring enabled, boss.");
+      } else if (mode == "stop" || data['enable'] == false) {
+        isReadingAloud = false;
+        remainingToRead = 0;
+        _voice.speak("Notification monitoring disabled.");
+      } else if (mode == "count" && n != null) {
+        isReadingAloud = false;
+        remainingToRead = int.tryParse(n.toString()) ?? 0;
+        _voice.speak("Monitoring the next $remainingToRead notifications, boss.");
+      } else if (data.containsKey('enable')) {
         isReadingAloud = data['enable'] == true;
+        remainingToRead = 0;
         _voice.speak("Notification monitoring ${isReadingAloud ? 'enabled' : 'disabled'}, boss.");
-        return true;
       }
+      return true;
     }
     return null;
   }
@@ -124,7 +140,10 @@ class _NotificationOverlayContentState extends State<_NotificationOverlayContent
           subtitle: const Text("Neko will read every incoming notification."),
           value: widget.plugin.isReadingAloud,
           activeColor: Colors.blueAccent,
-          onChanged: (val) => setState(() => widget.plugin.isReadingAloud = val),
+          onChanged: (val) async {
+            await widget.plugin.handleIntent('NOTIFY', {'mode': val ? 'continuous' : 'stop'});
+            setState(() {});
+          },
         ),
         const Divider(),
         ListTile(
@@ -135,8 +154,26 @@ class _NotificationOverlayContentState extends State<_NotificationOverlayContent
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(icon: const Icon(Icons.remove), onPressed: () => setState(() => widget.plugin.remainingToRead--)),
-              IconButton(icon: const Icon(Icons.add), onPressed: () => setState(() => widget.plugin.remainingToRead++)),
+              IconButton(
+                icon: const Icon(Icons.remove), 
+                onPressed: () async {
+                  await widget.plugin.handleIntent('NOTIFY', {
+                    'mode': 'count', 
+                    'n': widget.plugin.remainingToRead - 1
+                  });
+                  setState(() {});
+                }
+              ),
+              IconButton(
+                icon: const Icon(Icons.add), 
+                onPressed: () async {
+                  await widget.plugin.handleIntent('NOTIFY', {
+                    'mode': 'count', 
+                    'n': widget.plugin.remainingToRead + 1
+                  });
+                  setState(() {});
+                }
+              ),
             ],
           ),
         ),

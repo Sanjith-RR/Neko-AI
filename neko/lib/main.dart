@@ -396,8 +396,7 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
                       CircleAvatar(
                           radius: 35,
                           backgroundColor: Colors.white,
-                          child: Icon(Icons.face,
-                              size: 40, color: Colors.pinkAccent)),
+                          backgroundImage: const AssetImage('assets/images/one.png')),
                       SizedBox(height: 10),
                       Text('System Hub',
                           style: TextStyle(
