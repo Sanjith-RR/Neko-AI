@@ -1,0 +1,33 @@
+# Gradle
+.gradle/
+build/
+
+# Android
+**/*.apk
+**/*.aab
+**/*.keystore
+**/*.jks
+
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+neko/build/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+
+# Environment
+.env
+*.local
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

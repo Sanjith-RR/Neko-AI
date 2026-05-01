@@ -1,0 +1,11 @@
+the first phase of the app is simply a boilerplate code that shows up when a certain gesture like pressing power button is held. This gesture gets configured in android device settings, so our app has to be agnostic of whatever gesture the user picks
+
+second phase will be to have function to update the calendar. It will only create events in the calendar, set the parameters like date, name of the event and other things and apply it to the calendar through androids native calendar API. 
+
+third phase, we make a code to access my google tasks, generate me tasks or read out my existing tasks 
+
+fourth phase, it will read my notifications actively from the time of invoking until a certain event is met and that will be reading a message from a certain person in a certain app. After that it can make some sound effects to notify me
+
+fifth phase, we integrate the gemma 4 model, it will talk and keep thingsa lively, speaks to me like an anime companion character, we can set this in custom instructions. 
+
+sixth phase, we make the AI orchestrate all of these 
