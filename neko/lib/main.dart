@@ -2,7 +2,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:shake/shake.dart';
+import 'core/mini_calendar.dart';
 import 'core/plugin_manager.dart';
 import 'core/alarm_plugin.dart';
 import 'core/calendar_plugin.dart';
@@ -10,15 +11,14 @@ import 'core/flashlight_plugin.dart';
 import 'core/notification_plugin.dart';
 import 'core/task_plugin.dart';
 import 'core/web_plugin.dart';
+import 'core/secure_storage_service.dart';
 import 'orchestrator.dart';
 import 'cloud_llm_service.dart';
-import 'task_service.dart';
 import 'voice_discovery.dart';
 import 'voice_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await dotenv.load(fileName: ".env");
 
   final systemPrompt = await rootBundle.loadString('assets/system_prompt.txt');
   final llmService = CloudLlmService(systemPrompt: systemPrompt);
@@ -83,17 +83,44 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
   final TextEditingController _textController = TextEditingController();
   final List<ChatMessage> _messages = [];
   bool _isTyping = false;
+  late ShakeDetector _shakeDetector;
 
   @override
   void initState() {
     super.initState();
     _initAssistant();
+    _initShake();
     _textController.addListener(() {
       if (mounted) setState(() => _isTyping = _textController.text.isNotEmpty);
     });
+    
+    _checkKeys();
+    
     const greeting = "Wassup boss?";
     _messages.add(ChatMessage(greeting, false));
     _voiceService.speak(greeting);
+  }
+
+  void _initShake() {
+    _shakeDetector = ShakeDetector.autoStart(
+      onPhoneShake: () {
+        if (mounted) _showNekoVoiceOverlay();
+      },
+      shakeThresholdGravity: 2.7,
+    );
+  }
+
+  Future<void> _checkKeys() async {
+    final hasKeys = await SecureStorageService().hasKeys();
+    if (!hasKeys && mounted) {
+      Future.delayed(const Duration(seconds: 1), () => _showSettingsDialog());
+    }
+  }
+
+  @override
+  void dispose() {
+    _shakeDetector.stopListening();
+    super.dispose();
   }
 
   Future<void> _initAssistant() async {
@@ -142,6 +169,49 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
     );
   }
 
+  void _showSettingsDialog() {
+    final groqController = TextEditingController();
+    final geminiController = TextEditingController();
+    final storage = SecureStorageService();
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text("Neko API Settings"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text("Provide at least one key to wake Neko's brain.", style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: groqController,
+              decoration: const InputDecoration(labelText: "Groq API Key", border: OutlineInputBorder()),
+              obscureText: true,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: geminiController,
+              decoration: const InputDecoration(labelText: "Gemini API Key", border: OutlineInputBorder()),
+              obscureText: true,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              if (groqController.text.isNotEmpty) await storage.setGroqKey(groqController.text);
+              if (geminiController.text.isNotEmpty) await storage.setGeminiKey(geminiController.text);
+              Navigator.pop(context);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Keys secured. Neko is ready.")));
+            },
+            child: const Text("SAVE KEYS"),
+          )
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -178,6 +248,7 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
         child: SafeArea(
           child: Column(
             children: [
+              const NekoMiniCalendar(),
               Expanded(
                 child: ListView.builder(
                   padding:
@@ -235,83 +306,90 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      msg.text,
-                      style: TextStyle(
-                        color: isUser
-                            ? Colors.white
-                            : Theme.of(context).textTheme.bodyLarge?.color,
-                        fontSize: 15,
-                      ),
-                    ),
-                    if (msg.rawJson != null && msg.showJson) ...[
-                      const Divider(height: 20),
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.05),
-                          borderRadius: BorderRadius.circular(8),
+                    if (msg.text.isNotEmpty)
+                      Text(
+                        msg.text,
+                        style: TextStyle(
+                          color: isUser
+                              ? Colors.white
+                              : Theme.of(context).textTheme.bodyLarge?.color,
+                          fontSize: 15,
                         ),
-                        child: Text(
-                          msg.rawJson!,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                            color: Colors.grey,
+                      ),
+                    if (msg.rawJson != null) ...[
+                      if (msg.text.isNotEmpty) const Divider(height: 20),
+                      if (msg.showJson)
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.05),
+                            borderRadius: BorderRadius.circular(8),
                           ),
+                          child: Text(
+                            msg.rawJson!,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 10,
+                              color: Colors.grey,
+                            ),
+                          ),
+                        )
+                      else if (msg.text.isEmpty)
+                        const Text(
+                          "[Action Only Response]",
+                          style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey, fontSize: 12),
                         ),
-                      ),
                     ],
                   ],
                 ),
               ),
-              if (!isUser)
+              if (!isUser && msg.rawJson != null)
                 Positioned(
                   right: 4,
                   top: 8,
                   child: Row(
                     children: [
-                      if (msg.rawJson != null)
-                        GestureDetector(
-                          onTap: () =>
-                              setState(() => msg.showJson = !msg.showJson),
-                          child: Container(
-                            padding: const EdgeInsets.all(4),
-                            margin: const EdgeInsets.only(right: 8),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).cardColor,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                  color: Colors.blueAccent.withOpacity(0.3)),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.2),
-                                  blurRadius: 1,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: Icon(
-                              msg.showJson
-                                  ? Icons.keyboard_arrow_up
-                                  : Icons.keyboard_arrow_down,
-                              size: 16,
-                              color: Colors.blueAccent,
-                            ),
-                          ),
-                        ),
                       GestureDetector(
-                        onTap: () => _voiceService.stop(),
+                        onTap: () =>
+                            setState(() => msg.showJson = !msg.showJson),
                         child: Container(
                           padding: const EdgeInsets.all(4),
+                          margin: const EdgeInsets.only(right: 8),
                           decoration: BoxDecoration(
-                            color: Colors.pinkAccent.withOpacity(0.2),
-                            shape: BoxShape.circle,
+                            color: Theme.of(context).cardColor,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                                color: Colors.blueAccent.withOpacity(0.3)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withOpacity(0.2),
+                                blurRadius: 1,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
                           ),
-                          child: const Icon(Icons.stop,
-                              size: 14, color: Colors.pinkAccent),
+                          child: Icon(
+                            msg.showJson
+                                ? Icons.keyboard_arrow_up
+                                : Icons.keyboard_arrow_down,
+                            size: 16,
+                            color: Colors.blueAccent,
+                          ),
                         ),
                       ),
+                      if (msg.text.isNotEmpty)
+                        GestureDetector(
+                          onTap: () => _voiceService.stop(),
+                          child: Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: Colors.pinkAccent.withOpacity(0.2),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.stop,
+                                size: 14, color: Colors.pinkAccent),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -426,6 +504,14 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
               ),
               const Divider(),
               ListTile(
+                leading: const Icon(Icons.settings, color: Colors.grey),
+                title: const Text('API Settings'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showSettingsDialog();
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.record_voice_over),
                 title: const Text('Voice Discovery'),
                 onTap: () => Navigator.push(
@@ -482,10 +568,10 @@ class _NekoAssistantOverlayState extends State<NekoAssistantOverlay> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircleAvatar(
+          CircleAvatar(
               radius: 30,
               backgroundColor: Colors.pinkAccent,
-              child: Icon(Icons.face, color: Colors.white)),
+              backgroundImage: const AssetImage('assets/images/one.png')),
           const SizedBox(height: 20),
           Text(_status,
               textAlign: TextAlign.center,

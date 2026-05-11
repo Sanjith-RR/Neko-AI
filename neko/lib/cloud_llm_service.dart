@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:google_generative_ai/google_generative_ai.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'core/secure_storage_service.dart';
 
 class LlmAction {
   final String tool;
@@ -72,8 +72,9 @@ class CloudLlmService {
   }
 
   Future<LlmResponse> _getGeminiResponse() async {
-    final apiKey = dotenv.env['GEMINI_API_KEY'];
-    if (apiKey == null) throw Exception("No API Key");
+    final storage = SecureStorageService();
+    final apiKey = await storage.getGeminiKey();
+    if (apiKey == null || apiKey.isEmpty) throw Exception("No Gemini API Key found in secure storage.");
 
     final model = GenerativeModel(
       model: 'gemini-1.5-flash',
@@ -91,8 +92,9 @@ class CloudLlmService {
   }
 
   Future<LlmResponse> _getGroqResponse() async {
-    final apiKey = dotenv.env['GROQ_API_KEY'];
-    if (apiKey == null) throw Exception("No API Key");
+    final storage = SecureStorageService();
+    final apiKey = await storage.getGroqKey();
+    if (apiKey == null || apiKey.isEmpty) throw Exception("No Groq API Key found in secure storage.");
 
     final url = Uri.parse('https://api.groq.com/openai/v1/chat/completions');
     final messages = [

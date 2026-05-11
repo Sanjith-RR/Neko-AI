@@ -94,9 +94,10 @@ class NekoOrchestrator {
     }
 
     if (tool.contains('alarm')) {
+      final label = p['label'] ?? p['task'] ?? p['title'] ?? "Reminder";
       return _pluginManager.dispatch(SystemIntent(pluginId: 'alarm', action: 'SET_ALARM', data: {
         'time': p['time'],
-        'label': p['label'] ?? p['task'] ?? p['title'] ?? "Neko Reminder",
+        'label': "Neko Alarm: $label",
       }));
     }
 
@@ -107,6 +108,9 @@ class NekoOrchestrator {
       if (tool == 'open_native_calendar' || tool.contains('open_native')) {
         return _pluginManager.dispatch(SystemIntent(pluginId: 'calendar', action: 'OPEN_NATIVE', data: {}));
       }
+      if (tool.contains('set') || tool.contains('add') || tool == 'set_calendar') {
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'calendar', action: 'ADD', data: p));
+      }
       return _pluginManager.openUI('calendar', context, initialData: p);
     }
 
@@ -114,6 +118,14 @@ class NekoOrchestrator {
       if (tool.contains('read') || tool.contains('summary')) {
         return _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'READ', data: {}));
       }
+      
+      // HIL: Confirmation for deletion
+      if (tool.contains('delete')) {
+        final confirmed = await _showConfirmationDialog(context, "Delete Task", "Are you sure you want Neko to delete this task?");
+        if (!confirmed) return null;
+        return _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'DELETE_TASK', data: p));
+      }
+
       if (tool.contains('add') || p['action'] == 'add' || p['task'] != null) {
         return _pluginManager.dispatch(SystemIntent(pluginId: 'tasks', action: 'CREATE_TASK', data: {
           'title': p['task'] ?? p['title'] ?? p['query']
@@ -147,5 +159,22 @@ class NekoOrchestrator {
 
     debugPrint("CRITICAL: Unhandled tool sequence -> $tool");
     return null;
+  }
+
+  Future<bool> _showConfirmationDialog(BuildContext context, String title, String content) async {
+    return await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("Cancel")),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true), 
+            child: const Text("Confirm", style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
+      ),
+    ) ?? false;
   }
 }

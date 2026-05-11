@@ -33,14 +33,26 @@ class AlarmPlugin extends NekoPlugin {
   Future<dynamic> handleIntent(String action, Map<String, dynamic> data) async {
     if (action.toUpperCase() == "SET" || action.toUpperCase() == "SET_ALARM") {
       final timeStr = data['time'] as String?;
+      int? hour;
+      int? minute;
       if (timeStr != null) {
         final parts = timeStr.split(':');
         if (parts.length == 2) {
-          data['hour'] = int.tryParse(parts[0]);
-          data['minute'] = int.tryParse(parts[1]);
+          hour = int.tryParse(parts[0]);
+          minute = int.tryParse(parts[1]);
         }
+      } else {
+        hour = data['hour'] as int?;
+        minute = data['minute'] as int?;
       }
-      return await _platform.invokeMethod('setAlarm', data);
+
+      if (hour != null && minute != null) {
+        return await _platform.invokeMethod('setAlarm', {
+          "hour": hour,
+          "minute": minute,
+          "message": data['label'] ?? "Neko Alarm"
+        });
+      }
     }
     return null;
   }
