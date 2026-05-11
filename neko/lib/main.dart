@@ -103,7 +103,7 @@ class _NekoHomeScreenState extends State<NekoHomeScreen> {
 
   void _initShake() {
     _shakeDetector = ShakeDetector.autoStart(
-      onPhoneShake: () {
+      onPhoneShake: (event) {
         if (mounted) _showNekoVoiceOverlay();
       },
       shakeThresholdGravity: 2.7,
