@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'wav_utils.dart';
 
 enum VoiceType { system, offlineNeural }
@@ -21,14 +22,30 @@ class NekoVoiceService {
   bool _isSystemInitialized = false;
   VoiceType _currentType = VoiceType.system;
   String _currentModel = "avaneural";
+  Map<String, String>? _savedSystemVoice;
 
   Future<void> _initSystem() async {
     if (_isSystemInitialized) return;
+    
+    final prefs = await SharedPreferences.getInstance();
+    final savedVoiceJson = prefs.getString('selected_system_voice');
+    if (savedVoiceJson != null) {
+      _savedSystemVoice = Map<String, String>.from(jsonDecode(savedVoiceJson));
+      await _flutterTts.setVoice(_savedSystemVoice!);
+    }
+
     await _flutterTts.setLanguage("en-US");
     await _flutterTts.setSpeechRate(0.5);
     await _flutterTts.setVolume(1.0);
     await _flutterTts.setPitch(1.2);
     _isSystemInitialized = true;
+  }
+
+  Future<void> saveSystemVoice(Map<String, String> voice) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('selected_system_voice', jsonEncode(voice));
+    _savedSystemVoice = voice;
+    await _flutterTts.setVoice(voice);
   }
 
   Future<void> useOfflineVoice(String modelName) async {

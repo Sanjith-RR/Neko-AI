@@ -121,8 +121,19 @@ class _VoiceDiscoveryPageState extends State<VoiceDiscoveryPage> {
                         leading: const Icon(Icons.android, color: Colors.green),
                         title: Text(voice["name"] ?? "Unknown"),
                         subtitle: Text("Locale: ${voice["locale"]}"),
-                        trailing: const Icon(Icons.play_arrow),
-                        onTap: () => _testSystemVoice(voice),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.play_arrow),
+                              onPressed: () => _testSystemVoice(voice),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.check_circle_outline),
+                              onPressed: () => _selectSystemVoice(voice),
+                            ),
+                          ],
+                        ),
                       );
                     },
                     childCount: voices.length,
